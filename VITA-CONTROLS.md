@@ -121,3 +121,14 @@ Multicore drawing (v0.14.0 testing):
 - No CapUnlocker requirement. These workers use the normal application cores.
 - For optional diagnostics, enable Verbose Logging in launcher Options and
   reproduce the same scene. boot-trace.log remains in ux0:data/zdoom-vita.
+
+
+Preload Effects cache update (v0.14.0 pass04):
+
+- With Preload Effects On, extra sprite and sound budgets scale with the heap:
+  up to 96 MiB of sprite pixels and 48 MiB of decoded sounds at the default
+  256 MiB heap.
+- Selected effects remain decoded across maps when possible, reducing repeat
+  work. First-load precaching can still take longer.
+- Turning Preload Effects Off uses normal map precaching and cache cleanup.
+- Existing verbose logs show budgets, sound retention and current memory use.

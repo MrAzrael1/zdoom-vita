@@ -776,3 +776,37 @@ Verify boot/launcher/keyboard/audio, then demanding mods and several map changes
 For memory reports, enable launcher Verbose Logging and provide boot-trace.log
 from ux0:data/zdoom-vita after testing. Pass02 is retained as the pre-memory
 rollback. No publication or remote update is part of this pass.
+
+
+## v0.14.0 pass04: contributor cache budgets and map retention
+
+The user confirmed pass03 works under high load and requested adopting Kano's
+larger caches rather than keeping the previous conservative budgets.
+
+Applied the cache-only changes from Mark Kane's 81f86b7: the extra effect
+budgets scale with the newlib heap, using 3/8 for sprite pixels and 3/16 for
+decoded sound PCM. At the existing 256 MiB heap this permits up to 96 MiB of
+extra sprite pixels and 48 MiB of extra sound data. These are admission limits,
+not allocations made up front; only eligible effects consume them. The helper
+keeps the original 32/16 MiB floors for smaller heaps.
+
+Cache selection now precedes the normal unload passes. Selected unused effects
+can remain resident between maps instead of being freed and decoded again.
+Map-used assets retain the stock precache behavior. Disabling Preload Effects
+restores the stock unload path. Sound estimates are checked again against
+decoded lengths before keeping them. Existing memory reporting remains at boot
+and the optional verbose-report cadence.
+
+The preload host test now exercises the actual selection and stock unload
+passes together, fixing the old partial-loop extraction harness. ASan/UBSan
+checks cover default/alternate heap budgets, two-map pixel and sound retention,
+exact limits, oversized and zero-size assets, stale cache eviction, disable,
+inherited sprite states, sound aliases and failed/underestimated decoding.
+Memory-report and profiler regressions also pass.
+
+This pass keeps the hardware-confirmed controller, threading and 256 MiB heap.
+It does not import the separate parallel-loading/bulk-read or visual-effect
+branches. Candidate: build-vita/zdoom-vita-v0.14.0-pass04.vpk.
+Compare first versus subsequent map loads with the same heavy mod configuration
+and inspect preload/memory lines in boot-trace.log. Pass03 remains preserved.
+No remote push or publication is part of this pass.

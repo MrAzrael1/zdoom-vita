@@ -255,6 +255,16 @@ void I_ShutdownJoysticks();
 // Adapted from Mark Kane's memory contribution; cache limits stay unchanged.
 extern "C" { unsigned int _newlib_heap_size_user = ZD_VITA_HEAP_MB * 1024u * 1024u; }
 
+// Extra effect cache limits follow the contributor's heap-scaled budgets:
+// 96 MiB of sprite pixels and 48 MiB of sound PCM at the default 256 MiB.
+size_t I_VitaPrecacheBudget(bool pixels)
+{
+	size_t heap = _newlib_heap_size_user;
+	size_t budget = pixels ? heap / 8 * 3 : heap / 16 * 3;
+	size_t minimum = (pixels ? 32u : 16u) * 1024u * 1024u;
+	return budget < minimum ? minimum : budget;
+}
+
 // Main thread only: once at boot, then with the existing verbose reports.
 // mallinfo.arena is allocator arena size, not a peak of live allocations.
 void I_VitaTraceMemory(const char *when)
