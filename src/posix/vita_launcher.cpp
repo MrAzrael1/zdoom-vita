@@ -556,7 +556,7 @@ bool I_VitaLauncher(DArgs *args) {
   if(focus[tab]<top[tab])top[tab]=focus[tab];
   if(focus[tab]>=top[tab]+Rows)top[tab]=focus[tab]-Rows+1;
   Color(renderer,16,19,27);SDL_RenderClear(renderer);
-  Color(renderer,230,232,238);Text(renderer,32,22,"ZDOOM VITA 0.13.0",3);
+  Color(renderer,230,232,238);Text(renderer,32,22,"ZDOOM VITA 0.14.0",3);
   Color(renderer,139,151,175);Text(renderer,32,51,"SELECT YOUR GAME AND OPTIONAL MODS",2);
   const char *tabs[]={"IWADS","MODS","CONFIGS","OPTIONS"};
   for(int t=0;t<4;++t) {

@@ -672,3 +672,22 @@ counts, always-on original startup content, throttled startup bitmap composition
 bounded patch-header/column-table reads, and per-probe texture header caching.
 Routine successful music stream diagnostics are removed; failures remain in
 boot-trace.log. The existing opt-in Verbose Logging support is unchanged.
+
+
+## v0.14.0 controller persistence test pass
+
+Applied only Mark Kane's controller persistence commit (4566f0f) to main,
+preserving its authorship. Before the existing periodic or forced config save,
+live joystick sensitivity, dead zones, axis scales/inversion and mappings are
+copied into GameConfig. This avoids relying on destructor-time saving when an
+application is closed through LiveArea. Existing autosave throttling remains.
+
+Launcher banner, boot trace and package version identify this development
+series as v0.14.0 / 00.14. Threading, heap/cache and loading branches have not
+been merged. New host regression exercises the actual save/load functions and
+save hook, including two controllers, reload, defaults cleanup, throttling,
+forced saves and startup/null guards. Existing disk-writing and mod-binding
+tests are also run. Hardware restart validation remains required.
+
+Local test package: build-vita/zdoom-vita-v0.14.0-pass01.vpk.
+No push or publication is part of this pass.
