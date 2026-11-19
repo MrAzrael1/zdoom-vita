@@ -728,3 +728,10 @@ Brutal Doom explosions, music/sound behavior, menu changes and map transitions.
 Check special rendering such as fuzz, slopes, skyboxes, mirrors and cameras.
 FPS improvement and complete hardware compatibility are not yet verified.
 Nothing is published as part of this test pass.
+
+
+Pass02 additional audio check: the audio sanitizer runner accepts an optional
+private short Ogg fixture. The actual streaming decoder is exercised while the
+game thread repeatedly decodes effects, changes volume, pauses and seeks.
+Memory/undefined-behavior and ThreadSanitizer runs passed. The fixture remains
+outside the source tree and is not included in the VPK.

@@ -191,8 +191,30 @@ static void CheckAudioThread(){
  for(auto*c:channels)delete c;channels.clear();
  puts("PASS: audio thread mixes independently; game-thread reaping; concurrent start/stop/3D/unload; stream teardown during callbacks");fflush(stdout);
 }
+// Exercise real compressed-stream decoding while the game thread loads effects.
+// The optional fixture is user-supplied and is never packaged or committed.
+static void CheckThreadedDigital(const std::string &path) {
+ useRealThread=true;Drain();
+ auto*r=CreateSDLSoundRenderer();assert(r->IsValid());
+ MusicReader input(path);
+ auto*music=r->OpenStream(new MusicReader(path),SoundStream::Loop);
+ assert(music && music->Play(true,1));
+ for(int i=0;i<100;++i) {
+  auto sample=r->LoadSound(input.bytes.data(),int(input.bytes.size()));
+  assert(sample.data);
+  r->UnloadSound(sample);
+  if(i%8==0) {
+   music->SetPaused(true);assert(music->SetPosition(0));music->SetPaused(false);
+  }
+  music->SetVolume(.5f);(void)music->GetPosition();
+  Drain();std::this_thread::sleep_for(std::chrono::milliseconds(2));
+ }
+ delete music;delete r;useRealThread=false;Drain();
+ puts("PASS: real Ogg decoding/looping/seek/teardown concurrent with effect decoding");fflush(stdout);
+}
 int main(int argc,char **argv){
  CheckDigitalLifecycle();
+ if(argc==3 && std::string(argv[1])=="--threaded-music"){CheckThreadedDigital(argv[2]);return 0;}
  if(argc==2 && std::string(argv[1])=="--threaded"){CheckAudioThread();return 0;}
  auto*r=CreateSDLSoundRenderer();assert(r->IsValid());
  if(argc==3 && std::string(argv[1])=="--music") {
