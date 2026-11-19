@@ -16,6 +16,8 @@ code=r'''
 using Uint64 = unsigned long long;
 static Uint64 clockTick=1;
 static bool enabled=true;
+static unsigned memoryReports;
+void I_VitaTraceMemory(const char*){++memoryReports;}
 bool I_VitaPerfEnabled(){return enabled;}
 Uint64 SDL_GetPerformanceCounter(){return clockTick;}
 Uint64 SDL_GetPerformanceFrequency(){return 1000;}
@@ -41,7 +43,7 @@ int main(){
  clockTick=4993; I_VitaPerfAdd(VPERF_SPRITE_DRAW,4991);
  I_VitaPerfSprites(3);
  clockTick=5001; I_VitaPerfFrame(4990);
- assert(logs.size()==6);
+ assert(logs.size()==6 && memoryReports==1);
  assert(logs[4].find("Draw threads: on")!=std::string::npos);
  assert(logs[5].find("draw-wait=4.00")!=std::string::npos);
  assert(logs[3].find("worst-frame PNG=10.00 sound=2.00")!=std::string::npos);
@@ -55,7 +57,7 @@ int main(){
  assert(VitaPerfWorst[VPERF_THINKERS]==0);
  assert(VitaPerfSpritesCurrent==0);
  enabled=false; I_VitaPerfSprites(99); I_VitaPerfFrame(0);
- assert(VitaPerfFrames==0 && VitaPerfWindowStart==0);
+ assert(VitaPerfFrames==0 && VitaPerfWindowStart==0 && memoryReports==1);
  enabled=true; clockTick=6001; I_VitaPerfFrame(6000);
  assert(VitaPerfMaxFrame==1 && VitaPerfSpritesWorst==0);
  puts("Vita performance accumulator tests passed");

@@ -48,6 +48,8 @@
 #ifdef ZD_VITA
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/sysmem.h>
+#include <malloc.h>
 #endif
 #if defined(__MACH__) && !defined(NOASM)
 #include <sys/types.h>
@@ -245,6 +247,35 @@ static void unprotect_rtext()
 void I_StartupJoysticks();
 void I_ShutdownJoysticks();
 
+#ifdef ZD_VITA
+#ifndef ZD_VITA_HEAP_MB
+#define ZD_VITA_HEAP_MB 256
+#endif
+// VitaSDK reads this before main() to reserve newlib's fixed malloc heap.
+// Adapted from Mark Kane's memory contribution; cache limits stay unchanged.
+extern "C" { unsigned int _newlib_heap_size_user = ZD_VITA_HEAP_MB * 1024u * 1024u; }
+
+// Main thread only: once at boot, then with the existing verbose reports.
+// mallinfo.arena is allocator arena size, not a peak of live allocations.
+void I_VitaTraceMemory(const char *when)
+{
+	struct mallinfo mi = mallinfo();
+	SceKernelFreeMemorySizeInfo info = {};
+	info.size = sizeof(info);
+	const int result = sceKernelGetFreeMemorySize(&info);
+	const double mib = 1024.0 * 1024.0;
+	char system[160];
+	if (result >= 0)
+		snprintf(system, sizeof(system), "system free main=%.1f cdram=%.1f phycont=%.1f MiB",
+			info.size_user / mib, info.size_cdram / mib, info.size_phycont / mib);
+	else
+		snprintf(system, sizeof(system), "system free unavailable (0x%08X)", unsigned(result));
+	I_VitaTrace("[Vita] Memory%s%s: heap used=%.1f arena=%.1f limit=%.1f MiB; %s\n",
+		when ? " " : "", when ? when : "", mi.uordblks / mib, mi.arena / mib,
+		_newlib_heap_size_user / mib, system);
+}
+#endif
+
 int main (int argc, char **argv)
 {
 #ifdef ZD_VITA
@@ -255,6 +286,7 @@ int main (int argc, char **argv)
 		SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
 	if (trace >= 0) sceIoClose(trace);
 	I_VitaTrace("VITA-BUILD-v0.14.0: native trace started\n");
+	I_VitaTraceMemory("at boot");
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 	FILE *log = freopen("ux0:data/zdoom-vita/startup.log", "w", stdout);
 	if (log != NULL) setvbuf(stdout, NULL, _IONBF, 0);

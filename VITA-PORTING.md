@@ -735,3 +735,44 @@ private short Ogg fixture. The actual streaming decoder is exercised while the
 game thread repeatedly decodes effects, changes volume, pauses and seeks.
 Memory/undefined-behavior and ThreadSanitizer runs passed. The fixture remains
 outside the source tree and is not included in the VPK.
+
+
+## v0.14.0 pass03: extended memory and explicit heap
+
+The user confirmed that pass02's controller and threading changes work on
+hardware. They remain in place for pass03.
+
+Adapted the application-memory and heap portions of Mark Kane's 81f86b7
+contribution. The VPK requests extended memory through ATTRIBUTE2=12, and
+_newlib_heap_size_user reserves a 256 MiB newlib heap before main(), versus
+the installed SDK's default 128 MiB. The developer build setting
+ZDOOM_VITA_HEAP_MB accepts whole MiB values from 128 to 256. The compile
+definition is scoped to i_main.cpp rather than every engine source file.
+
+VitaSDK's implementation and official sample document this mechanism:
+https://github.com/vitasdk/newlib/blob/vita/newlib/libc/sys/vita/sbrk.c
+https://github.com/vitasdk/samples/tree/master/newlib_heapsize_ctrl
+
+This pass intentionally keeps the existing 32 MiB effect-sprite and 16 MiB
+effect-sound preload budgets and existing unload/retention behavior. It does
+not add the branch's 96/48 MiB caches or the separate loading-pool/bulk-read
+changes. More allocation headroom is not a claim of faster rendering.
+
+Memory diagnostics are written once at boot and with the existing optional
+verbose profiling reports (roughly every five seconds). They report allocated
+heap bytes, current allocator arena size, configured heap limit, and system
+free memory. Arena size is not labelled as peak live memory. A failed system
+query is labelled unavailable. No per-frame allocator scan is performed with
+profiling disabled.
+
+Host tests cover diagnostic formatting and system-query failure, heap setting
+validation, profiling cadence, existing preload behavior and controller
+persistence. Package validation checks ATTRIBUTE2=12 and the ELF's actual
+_newlib_heap_size_user initializer (268435456 bytes), as well as archive
+integrity and the bundled-resource allowlist.
+
+Hardware candidate: build-vita/zdoom-vita-v0.14.0-pass03.vpk.
+Verify boot/launcher/keyboard/audio, then demanding mods and several map changes.
+For memory reports, enable launcher Verbose Logging and provide boot-trace.log
+from ux0:data/zdoom-vita after testing. Pass02 is retained as the pre-memory
+rollback. No publication or remote update is part of this pass.

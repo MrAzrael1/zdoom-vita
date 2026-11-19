@@ -635,6 +635,13 @@ set( PLAT_SDL_SOURCES
 if( VITA )
 	set( PLAT_SDL_SOURCES ${PLAT_SDL_SOURCES} posix/vita_launcher.cpp )
 	add_definitions( -DNO_CRASHCATCHER -DZD_VITA=1 )
+	# Fixed newlib malloc heap, reserved before main. Keep cache budgets separate.
+	set( ZDOOM_VITA_HEAP_MB 256 CACHE STRING "Vita newlib heap size in MiB (128-256)" )
+	if( NOT ZDOOM_VITA_HEAP_MB MATCHES "^[1-9][0-9]*$" OR ZDOOM_VITA_HEAP_MB LESS 128 OR ZDOOM_VITA_HEAP_MB GREATER 256 )
+		message( FATAL_ERROR "ZDOOM_VITA_HEAP_MB must be a whole number from 128 to 256." )
+	endif()
+	set_property( SOURCE posix/sdl/i_main.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+		ZD_VITA_HEAP_MB=${ZDOOM_VITA_HEAP_MB} )
 else( VITA )
 	set( PLAT_SDL_SOURCES ${PLAT_SDL_SOURCES} posix/sdl/crashcatcher.c )
 endif( VITA )
@@ -1361,6 +1368,8 @@ if( VITA )
 	target_link_libraries(zdoom SceIme_stub)
 	# Audio thread core affinity (sceKernelChangeThreadCpuAffinityMask).
 	target_link_libraries(zdoom SceKernelThreadMgr_stub)
+	# Optional memory diagnostics (sceKernelGetFreeMemorySize).
+	target_link_libraries(zdoom SceSysmem_stub)
 	if( FLUIDSYNTH_FOUND )
 		target_link_libraries(zdoom pthread)
 	endif()
