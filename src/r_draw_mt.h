@@ -1,4 +1,4 @@
-// Multicore software-renderer drawing (Vita v0.13).
+// Multicore software-renderer drawing (Vita v0.14).
 //
 // While the 3D view is being rendered, the column/span/wall drawers in
 // r_draw.cpp do not write pixels themselves. They capture their parameters

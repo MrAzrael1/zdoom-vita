@@ -691,3 +691,40 @@ tests are also run. Hardware restart validation remains required.
 
 Local test package: build-vita/zdoom-vita-v0.14.0-pass01.vpk.
 No push or publication is part of this pass.
+
+
+## v0.14.0 pass02: threaded audio and software drawing
+
+Cherry-picked only Mark Kane's audio worker (20cd51c) and software drawing
+worker (c77f5ad) commits, preserving authorship. Controller persistence from
+pass01 remains. No memory/heap, map-loading pool, bulk-read, corner-shading,
+or later automatic main-share tuning changes are included.
+
+The game thread uses application core 0 for game logic and scene preparation.
+The audio mixer generates effects/music on core 1. Two drawing workers on
+cores 1 and 2 consume drawing commands in order and write disjoint screen-row
+bands. Their split adapts to measured worker load. Shared framebuffer operations
+such as fuzz, fog and voxels synchronize or execute inline. SDL presentation
+and palette conversion retain the existing path. Core 3 is not requested;
+CapUnlocker is not required.
+
+Vita Settings contains Multicore drawing (default On) and Game thread draw
+share (/8), default 0. Leave the share at 0 for the initial comparison; switching
+drawing Off tests the drawing path while keeping threaded audio enabled.
+Pass01 remains the full pre-threading rollback/comparison VPK. Existing saves
+and settings remain in ux0:data/zdoom-vita.
+
+Host checks cover 35 drawer types, particles and over 10,000 sprite cases per
+run, at 67x150 and 480x272 under ASan/UBSan and a ThreadSanitizer run.
+The audio worker is tested for independent mixing, concurrent voice updates,
+start/stop/unload and callback teardown with both sanitizer configurations.
+The drawing reference is pinned to v0.13.0 instead of the moving HEAD parent,
+and the profiler harness now covers drawing wait/report fields. Controller,
+menu-restoration, profiler and preload regressions pass.
+
+Local hardware candidate: build-vita/zdoom-vita-v0.14.0-pass02.vpk.
+Compare pass01/pass02 at the same CPU clock and scaling, including AUGER;ZENITH,
+Brutal Doom explosions, music/sound behavior, menu changes and map transitions.
+Check special rendering such as fuzz, slopes, skyboxes, mirrors and cameras.
+FPS improvement and complete hardware compatibility are not yet verified.
+Nothing is published as part of this test pass.

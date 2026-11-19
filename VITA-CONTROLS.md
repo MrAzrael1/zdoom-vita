@@ -109,3 +109,15 @@ preferences in launcher.cfg are ignored.
 Digital music supports Ogg Vorbis and MP3 through incremental decoding; routine
 stream-creation diagnostics are omitted. Verbose Logging remains available for
 support and is Off by default.
+
+
+Multicore drawing (v0.14.0 testing):
+
+- Vita Settings > Multicore drawing enables the rendering workers; default On.
+- Leave Game thread draw share (/8) at 0 for the first test. Increasing it
+  assigns some screen rows back to the game thread; the rest use the workers.
+- Turning Multicore drawing Off keeps the audio worker active. Install pass01
+  when comparing against the original game-thread audio and rendering.
+- No CapUnlocker requirement. These workers use the normal application cores.
+- For optional diagnostics, enable Verbose Logging in launcher Options and
+  reproduce the same scene. boot-trace.log remains in ux0:data/zdoom-vita.

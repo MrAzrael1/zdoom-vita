@@ -3,7 +3,7 @@
 
 Builds the actual queue/worker code, the actual converted drawer kernels and
 submit stubs from src/r_draw.cpp, and the ORIGINAL single-threaded drawers from
-git HEAD~ (or a supplied reference file), then draws thousands of random
+the v0.13.0 tag (or a supplied reference file), then draws thousands of random
 batches of columns, wall slices, spans and particles both ways. Every pixel
 and every chained wall texture position must match exactly, for every
 game-thread row share, across ring wrap-around, mid-window syncs and frame
@@ -53,10 +53,10 @@ def main():
     if len(sys.argv) > 1:
         ref = norm(Path(sys.argv[1]).read_text())
     else:
-        ref = norm(subprocess.run(['git', 'show', 'HEAD~:src/r_draw.cpp'], cwd=ROOT,
+        ref = norm(subprocess.run(['git', 'show', 'v0.13.0:src/r_draw.cpp'], cwd=ROOT,
                                   capture_output=True, text=True, check=True).stdout)
         if 'R_SubmitColumn' in ref:
-            raise SystemExit('HEAD~ already has queued drawers; pass the original r_draw.cpp')
+            raise SystemExit('Reference already has queued drawers; pass the original r_draw.cpp')
     new = norm((ROOT / 'src/r_draw.cpp').read_text())
     things = norm((ROOT / 'src/r_things.cpp').read_text())
     names = COLUMN + VLINE1 + VLINE4 + SPAN
