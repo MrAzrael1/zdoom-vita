@@ -167,9 +167,9 @@ class SDLSoundRenderer : public SoundRenderer {
 		FISoundChannel *channel;
 		double position, step;
 		float volume, left, right;
-		int flags;
+		int flags, priority;
 		bool finished;
-		Voice() : sample(NULL), channel(NULL), position(0), step(1), volume(1), left(1), right(1), flags(0), finished(false) {}
+		Voice() : sample(NULL), channel(NULL), position(0), step(1), volume(1), left(1), right(1), flags(0), priority(0), finished(false) {}
 	};
 	SDL_AudioDeviceID device;
 	Voice voices[VoiceCount];
@@ -182,6 +182,9 @@ class SDLSoundRenderer : public SoundRenderer {
 	SDL_mutex *streamLock;
 	SDL_Thread *mixThread;
 	SDL_atomic_t mixRunning;
+	// Game-thread counters, reported only with vita_profile enabled.
+	unsigned voiceSteals=0, voiceRejects=0, voiceReclaims=0;
+	Uint32 voiceReportTime=0;
 
 	Voice *GetVoice(FISoundChannel *chan) {
 		return chan ? static_cast<Voice*>(chan->SysChannel) : NULL;
@@ -195,6 +198,34 @@ class SDLSoundRenderer : public SoundRenderer {
 		if (chan) S_ChannelEnded(chan); // GetPosition must still see the final position.
 		FAudioGuard g(voiceLock);
 		if (voice.channel == chan) voice = Voice();
+	}
+	// Game thread only. Make room before taking the start/spatialisation lock:
+	// EndVoice calls into engine bookkeeping which may query this renderer.
+	// Only the game thread assigns/clears channels; the mixer merely finishes them.
+	bool MakeVoiceAvailable(int priority, int flags) {
+		Voice *victim=NULL;
+		{
+			FAudioGuard g(voiceLock);
+			for(int i=0;i<VoiceCount;++i) {
+				Voice &v=voices[i];
+				if(!v.channel) return true;
+			}
+			for(int i=0;i<VoiceCount;++i) {
+				Voice &v=voices[i];
+				if(v.finished) { victim=&v; ++voiceReclaims; break; }
+				// A restarting ambient loop must not evict another equal-priority
+				// sound every tick. Player/UI sounds have higher engine priority.
+				if(v.priority>priority || (v.priority==priority && (flags&SNDF_LOOP))) continue;
+				if(!victim || v.priority<victim->priority ||
+					(v.priority==victim->priority &&
+					v.volume*(v.left+v.right)<victim->volume*(victim->left+victim->right)))
+					victim=&v;
+			}
+			if(!victim) { ++voiceRejects; return false; }
+			if(!victim->finished) ++voiceSteals;
+		}
+		EndVoice(*victim);
+		return true;
 	}
 	// Caller holds voiceLock.
 	void Spatial(Voice &voice, SoundListener *listener, const FVector3 &pos) {
@@ -433,14 +464,14 @@ public:
 		}
 	}
 	// Caller holds voiceLock.
-	FISoundChannel *StartSoundLocked(SoundHandle sound,float vol,int pitch,int flags,FISoundChannel *reuse) {
+	FISoundChannel *StartSoundLocked(SoundHandle sound,float vol,int pitch,int flags,FISoundChannel *reuse,int priority) {
 		if(!sound.data) return NULL;
 		Voice *voice=NULL;
 		for(int i=0;i<VoiceCount;++i) if(!voices[i].channel) { voice=&voices[i]; break; }
 		if(!voice) return NULL;
 		voice->sample=(Sample*)sound.data;
 		voice->position=0; voice->finished=false; voice->left=voice->right=1;
-		voice->volume=vol; voice->flags=flags;
+		voice->volume=vol; voice->flags=flags; voice->priority=priority;
 		voice->step=double(voice->sample->rate)/OutputRate * (snd_pitched && pitch>0 ? pitch/128.0 : 1.0);
 		voice->channel=reuse ? reuse : S_GetChannel(voice);
 		voice->channel->SysChannel=voice;
@@ -451,14 +482,16 @@ public:
 		return voice->channel;
 	}
 	FISoundChannel *StartSound(SoundHandle sound,float vol,int pitch,int flags,FISoundChannel *reuse) {
+		if(!sound.data || !MakeVoiceAvailable(80,flags)) return NULL;
 		FAudioGuard g(voiceLock);
-		return StartSoundLocked(sound,vol,pitch,flags,reuse);
+		return StartSoundLocked(sound,vol,pitch,flags,reuse,80);
 	}
-	FISoundChannel *StartSound3D(SoundHandle sound,SoundListener *listener,float vol,FRolloffInfo *rolloff,float scale,int pitch,int,const FVector3 &pos,const FVector3 &,int,int flags,FISoundChannel *reuse) {
+	FISoundChannel *StartSound3D(SoundHandle sound,SoundListener *listener,float vol,FRolloffInfo *rolloff,float scale,int pitch,int priority,const FVector3 &pos,const FVector3 &,int,int flags,FISoundChannel *reuse) {
+		if(!sound.data || !MakeVoiceAvailable(priority,flags)) return NULL;
 		// One lock for start + spatialisation, so the mixer never hears a
 		// positional sound at full centred volume for a block.
 		FAudioGuard g(voiceLock);
-		FISoundChannel *chan=StartSoundLocked(sound,vol,pitch,flags,reuse);
+		FISoundChannel *chan=StartSoundLocked(sound,vol,pitch,flags,reuse,priority);
 		if(chan) { chan->Rolloff=*rolloff; chan->DistanceScale=scale; Spatial(*GetVoice(chan),listener,pos); }
 		return chan;
 	}
@@ -495,6 +528,24 @@ public:
 		}
 #ifdef ZD_VITA
 		I_VitaPerfAdd(VPERF_AUDIO, vitaAudioStart);
+		if(I_VitaPerfEnabled()) {
+			Uint32 now=SDL_GetTicks();
+			if(now-voiceReportTime>=5000) {
+				unsigned active=0,loops=0,finished=0;
+				{
+					FAudioGuard g(voiceLock);
+					for(int i=0;i<VoiceCount;++i) if(voices[i].channel) {
+						++active;
+						if(voices[i].flags&SNDF_LOOP) ++loops;
+						if(voices[i].finished) ++finished;
+					}
+				}
+				I_VitaTrace("[Vita] Audio voices: active=%u/%d loops=%u finished=%u stolen=%u rejected=%u reclaimed=%u (since last report)\n",
+					active,VoiceCount,loops,finished,voiceSteals,voiceRejects,voiceReclaims);
+				voiceSteals=voiceRejects=voiceReclaims=0;
+				voiceReportTime=now;
+			}
+		}
 #endif
 	}
 	void UpdateMusic() { UpdateSounds(); }

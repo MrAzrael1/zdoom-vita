@@ -212,10 +212,42 @@ static void CheckThreadedDigital(const std::string &path) {
  delete music;delete r;useRealThread=false;Drain();
  puts("PASS: real Ogg decoding/looping/seek/teardown concurrent with effect decoding");fflush(stdout);
 }
+static void CheckVoicePressure(bool threaded=false){
+ useRealThread=threaded;
+ // All 32 voices can be ambient loops on a busy map. Priority 80 player
+ // weapons must evict priority 0 ambience; restarting ambience cannot steal back.
+ auto*r=CreateSDLSoundRenderer();
+ BYTE raw[]={128,255,0,128};
+ auto s=r->LoadSoundRaw(raw,4,44100,1,8,-1);
+ SoundListener listener;listener.valid=true;listener.angle=0;listener.position=FVector3(0,0,0);
+ FRolloffInfo rolloff={};
+ std::vector<FISoundChannel*> ambient;
+ for(int i=0;i<32;++i)ambient.push_back(r->StartSound3D(s,&listener,1,&rolloff,1,128,0,FVector3(1,0,0),FVector3(0,0,0),0,SNDF_LOOP,NULL));
+ for(auto*c:ambient)assert(c&&c->SysChannel);
+ auto*player=r->StartSound3D(s,&listener,1,&rolloff,1,128,80,FVector3(0,0,0),FVector3(0,0,0),0,SNDF_LOOP,NULL);
+ assert(player&&player->SysChannel);
+ int evicted=0;for(auto*c:ambient)if(!c->SysChannel)++evicted;
+ assert(evicted==1);
+ assert(!r->StartSound3D(s,&listener,1,&rolloff,1,128,0,FVector3(1,0,0),FVector3(0,0,0),0,SNDF_LOOP,NULL));
+ assert(player->SysChannel);
+ // Repeated weapon starts remain possible under continuing ambient pressure.
+ for(int i=0;i<2000;++i) {
+  assert(r->StartSound3D(s,&listener,1,&rolloff,1,128,80,FVector3(0,0,0),FVector3(0,0,0),0,0,NULL));
+  r->StartSound3D(s,&listener,1,&rolloff,1,128,0,FVector3(1,0,0),FVector3(0,0,0),0,SNDF_LOOP,NULL);
+  if(i%16==0){r->UpdateSounds();Drain();}
+ }
+ r->UnloadSound(s);delete r;
+ for(auto*c:channels)delete c;channels.clear();
+
+ useRealThread=false;
+ puts("PASS: saturated mixer admits player firing, respects priority and prevents ambient restart churn");
+}
+
 int main(int argc,char **argv){
  CheckDigitalLifecycle();
  if(argc==3 && std::string(argv[1])=="--threaded-music"){CheckThreadedDigital(argv[2]);return 0;}
- if(argc==2 && std::string(argv[1])=="--threaded"){CheckAudioThread();return 0;}
+ if(argc==2 && std::string(argv[1])=="--threaded"){CheckAudioThread();CheckVoicePressure(true);return 0;}
+ CheckVoicePressure();
  auto*r=CreateSDLSoundRenderer();assert(r->IsValid());
  if(argc==3 && std::string(argv[1])=="--music") {
   std::ifstream list(argv[2]);std::string path;unsigned tracks=0;
@@ -317,7 +349,10 @@ int main(int argc,char **argv){
  delete stream;Drain();r->UpdateSounds();for(short v:queued)assert(v==0);
  s=r->LoadSoundRaw(raw,4,44100,1,8,-1);
  for(int i=0;i<32;++i)assert(r->StartSound(s,1,128,SNDF_LOOP,NULL));
- assert(!r->StartSound(s,1,128,0,NULL));r->UnloadSound(s);delete r;
+ // At capacity a new player shot replaces one old voice instead of disappearing.
+ auto*shot=r->StartSound(s,1,128,0,NULL);assert(shot);
+ assert(!r->StartSound(s,1,128,SNDF_LOOP,NULL)); // no loop-restart churn
+ r->UnloadSound(s);delete r;
  for(auto*c:channels)delete c;
  puts("PASS: PCM, resampling, stereo, completion, loops, pause, synth gain, stream lifetime and voice limit");
 }

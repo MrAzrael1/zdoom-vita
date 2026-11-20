@@ -1458,6 +1458,11 @@ sfxinfo_t *S_LoadSound(sfxinfo_t *sfx)
 		{
 			if (sfx->lumpnum != sfx_empty)
 			{
+#ifdef ZD_VITA
+				if (I_VitaPerfEnabled())
+					I_VitaTrace("[Vita] Audio: effect decode failed name=%s lump=%d bytes=%d\n",
+						sfx->name.GetChars(), sfx->lumpnum, size);
+#endif
 				sfx->lumpnum = sfx_empty;
 				continue;
 			}

@@ -810,3 +810,39 @@ branches. Candidate: build-vita/zdoom-vita-v0.14.0-pass04.vpk.
 Compare first versus subsequent map loads with the same heavy mod configuration
 and inspect preload/memory lines in boot-trace.log. Pass03 remains preserved.
 No remote push or publication is part of this pass.
+
+
+## v0.14.0 pass05: sound-channel saturation candidate
+
+Hardware testing of pass04 reported missing weapon firing audio on MAP10.
+The supplied trace has no effect-decode or channel-occupancy diagnostics;
+sampled live heap around MAP10 was roughly 131-136 MiB of the 256 MiB limit.
+This does not establish memory exhaustion or identify the exact audible failure.
+
+A host regression reproduces a definite backend defect: 32 ambient loops fill
+the fixed effect mixer, after which a priority-80 player weapon sound is
+rejected. The backend previously discarded the engine's 3D priority argument.
+Pass05 preserves the 32-voice CPU cost but reclaims completed voices and replaces
+a lower-priority voice when necessary. Equal-priority non-looping sounds can
+replace the quietest old voice; equal-priority loops cannot continually steal
+from each other as the engine retries evicted ambience. Channel-ended callbacks
+still execute on the game thread outside the mixer lock. Music streams and
+the pass04 cache budgets/retention are unchanged.
+
+Verbose logging adds one audio voice report about every five seconds: current
+active/looping/finished voices and interval replacement/rejection/reclamation
+counts. Effect decode failures also record the sound name, lump and byte count
+when profiling is enabled. These are boot-trace diagnostics, not console text.
+
+The saturation regression fails against the unchanged pass04 backend and passes
+with this fix. ASan/UBSan and ThreadSanitizer cover repeated weapon starts under
+full ambient load, priority protection and loop retry behavior, plus existing
+mixing/streaming tests including concurrent real Ogg decoding. Cache regression
+tests remain in place. Hardware confirmation of the reported MAP10 issue is
+still needed; this is a plausible cause, not a diagnosis established by the log.
+
+Candidate: build-vita/zdoom-vita-v0.14.0-pass05.vpk.
+Retest the same mod combination and map sequence with Verbose Logging enabled.
+If firing audio disappears again, retain boot-trace.log before another launch
+and note whether music and other effects remain audible. Pass04 is retained.
+No publication or remote update is part of this pass.
