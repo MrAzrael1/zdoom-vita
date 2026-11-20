@@ -53,6 +53,7 @@
 #include "farchive.h"
 #ifdef ZD_VITA
 #include "posix/vita_debug.h"
+#include "posix/vita_perf.h"
 #include "sound/vita_vorbis.h"
 #include <algorithm>
 #include <vector>
