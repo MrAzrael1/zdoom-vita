@@ -34,6 +34,7 @@
 */
 
 #include "doomtype.h"
+#include <memory>
 #include "files.h"
 #include "w_wad.h"
 #include "templates.h"
@@ -81,6 +82,20 @@ protected:
 	DWORD StartOfIDAT;
 
 	void MakeTexture ();
+	void MakeTextureFrom (FileReader *lump);
+
+#ifdef ZD_VITA
+public:
+	int VitaPendingDecodeLump() { return Pixels == NULL && SourceLump >= 0 ? SourceLump : -1; }
+	void VitaDecodeFromMemory(const BYTE *data, long length)
+	{
+		if (Pixels != NULL) return;
+		MemoryReader reader((const char *)data, length);
+		try {MakeTextureFrom(&reader);}
+		catch(...) {Unload();throw;}
+	}
+protected:
+#endif
 
 	friend class FTexture;
 };
@@ -470,7 +485,15 @@ void FPNGTexture::MakeTexture ()
 	{
 		lump = new FileReader(SourceFile.GetChars());
 	}
+	std::unique_ptr<FileReader> input(lump);
+	MakeTextureFrom(input.get());
+}
 
+// Builds Pixels from an open PNG file. Touches only this texture (and the
+// read-only RGB32k table), so it can run on a loader thread when 'lump' is a
+// MemoryReader over data read on the game thread.
+void FPNGTexture::MakeTextureFrom (FileReader *lump)
+{
 	Pixels = new BYTE[Width*Height];
 	if (StartOfIDAT == 0)
 	{
@@ -517,7 +540,8 @@ void FPNGTexture::MakeTexture ()
 		else		/* RGB and/or Alpha present */
 		{
 			int bytesPerPixel = ColorType == 2 ? 3 : ColorType == 4 ? 2 : 4;
-			BYTE *tempix = new BYTE[Width * Height * bytesPerPixel];
+			std::unique_ptr<BYTE[]> tempStorage(new BYTE[Width * Height * bytesPerPixel]);
+			BYTE *tempix = tempStorage.get();
 			BYTE *in, *out;
 			int x, y, pitch, backstep;
 
@@ -632,10 +656,8 @@ void FPNGTexture::MakeTexture ()
 				break;
 			}
 #endif
-			delete[] tempix;
 		}
 	}
-	delete lump;
 }
 
 //===========================================================================

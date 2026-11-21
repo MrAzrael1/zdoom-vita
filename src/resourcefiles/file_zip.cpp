@@ -117,6 +117,25 @@ struct FZipLump : public FResourceLump
 
 	virtual FileReader *GetReader();
 	virtual int FillCache();
+#ifdef ZD_VITA
+	virtual bool VitaGetRawInfo(VitaRawInfo &info)
+	{
+		if ((GPFlags & 1) || Cache != NULL || Owner == NULL || Owner->Reader == NULL || Owner->Reader->GetBuffer() != NULL || LumpSize <= 0) return false;
+		if (CompressedSize <= 0 || Position < 0 || (Method != METHOD_STORED && Method != METHOD_DEFLATE)) return false;
+		info.reader = Owner->Reader;
+		info.compressedSize = CompressedSize;
+		info.deflated = Method == METHOD_DEFLATE;
+		info.start = Position;
+		info.localHeader = (Flags & LUMPFZIP_NEEDFILESTART) != 0;
+		// The local header's name usually matches the central directory's;
+		// its extra field is unknown, so leave generous slack.
+		const long available=Owner->Reader->GetLength()-Position;
+		if(Position>Owner->Reader->GetLength() || CompressedSize>available)return false;
+		const long slack=info.localHeader?long(sizeof(FZipLocalFileHeader))+long(FullName.Len())+512:0;
+		info.readSize=CompressedSize+(slack<available-CompressedSize?slack:available-CompressedSize);
+		return true;
+	}
+#endif
 
 private:
 	void SetLumpAddress();

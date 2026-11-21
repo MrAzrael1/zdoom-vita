@@ -846,3 +846,73 @@ Retest the same mod combination and map sequence with Verbose Logging enabled.
 If firing audio disappears again, retain boot-trace.log before another launch
 and note whether music and other effects remain audible. Pass04 is retained.
 No publication or remote update is part of this pass.
+
+
+## v0.14.0 pass06: repaired parallel map loading, without extra preloading
+
+Adapted the loading infrastructure from Mark Kane's Kano-LoadingOptimizations
+(924f4e3), rather than merging the branch wholesale. Pass05 is preserved for
+hardware comparison. Controller persistence, multicore drawing, the 256 MiB
+heap and pass05's sound-priority correction remain.
+
+Removed the Vita-specific extra effect-sprite/sound caches, their heap-budget
+helper and the Preload Effects option/help text. Normal ZDoom selection of
+map textures, actor/directive sounds and playing sounds remains. No extra
+effect classes, map actor animation sets or unused sounds are enumerated.
+Old-map assets are evicted before new decoding; backing patches of used
+redirected textures and resolved random/alias/playing sounds are protected.
+An existing unknown vita_precacheeffects setting in an INI has no effect.
+
+Game-thread archive reads are grouped into file-position-ordered spans up to
+2 MiB. Stored/deflated ZIP and ordinary uncompressed resources can use this;
+encrypted RFF/ZIP, memory-backed, cached, unsupported or unusual entries use
+the ordinary reader. Bounds, short/header fallback, allocation ownership and
+strict deflate completion are checked. The RFF hook explicitly refuses
+LUMPF_BLOODCRYPT, preserving normal decryption.
+
+PNG decoding and direct map-selected sound sample decoding can run on loader
+cores 1 and 2, with game-thread help during draining. Sound aliases/random
+definitions retain stock serial handling. Sound input is unpacked on the
+game thread so actual Vorbis PCM metadata can be inspected before reserving
+decode space; PNG ZIP inflation can run on workers. No persistent sound-size
+table is indexed by S_sfx, avoiding stale entries after local SNDINFO rebuilds.
+Failed sample decoding keeps the ordinary engine fallback and diagnostics.
+
+The pool uses run-scoped workers, joined before stack state or jobs can be
+destroyed. A read/main decode/finish exception cancels and joins all workers;
+worker exceptions are caught and rethrown on the game thread after joining.
+Partial thread creation is joined and falls back to serial processing.
+This intentionally replaces the unsafe persistent published-run lifetime
+rather than carrying its cleanup hazards into main.
+
+Batches reserve up to 8 MiB of estimated input/scratch/output, not just
+compressed input bytes. A single next input (PNG at most 2 MiB, sound at most
+1 MiB), plus the bulk reader's up-to-2-MiB buffer, can coexist while a batch
+drains. Oversized individual jobs take the serial path. Completed map assets
+remain part of normal map memory; the estimate is not a cap on total engine
+memory. PNG pixel-size guards avoid overflowing reservation arithmetic.
+Asset/sample buffers use RAII for exceptions. Loader threads do not update
+the game-thread frame profiler arrays. Audio retains its higher thread priority.
+
+Boot trace records per-pool job/read/decode wall timings, grouped/fallback read
+counts, game-thread decodes and peak estimated batch size. This is primarily
+a map-load optimization; it makes no promise of faster TexMan.Init or higher
+gameplay FPS. FluidSynth bank reuse, map/effect preload expansion, frame pacing,
+automatic rendering-share tuning and FauxAO from the branch are not imported.
+
+Host validation: fault-injected real loading-pool ASan/UBSan and TSAN tests;
+actual bulk-reader tests over synthetic WAD/stored ZIP/deflated ZIP, encrypted
+resource fallback, invalid/long ZIP headers, ranges and corrupt streams;
+actual map cache control-flow tests covering unused eviction, used backing
+patches and active/random/alias sounds; actual map-sound-job raw/DMX/Ogg decode
+and ownership tests; existing audio worker/saturation/real Ogg streaming tests
+under ASan/UBSan and TSAN; 420 PNG conversion comparisons; texture-reader,
+profiler, memory-setting/report and mod menu-restoration regressions.
+
+The obsolete extra-preload fixture is replaced by map-loading tests.
+Candidate: build-vita/zdoom-vita-v0.14.0-pass06.vpk.
+Compare the same mod/IWAD configuration against pass05: first load, a few
+map transitions, returning to a previously visited map, and actual combat.
+Enable Verbose Logging for trace/memory comparison and check for renewed
+first-use sprite/sound stutters. Extra preloading can be restored separately
+later if hardware comparisons justify it. No push or publication is included.

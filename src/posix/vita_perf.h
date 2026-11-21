@@ -8,7 +8,8 @@ bool I_VitaPerfEnabled();
 void I_VitaPerfAdd(EVitaPerfStage stage, Uint64 start);
 void I_VitaPerfSprites(unsigned count);
 void I_VitaPerfFrame(Uint64 start);
-inline Uint64 I_VitaPerfClock() { return I_VitaPerfEnabled() ? SDL_GetPerformanceCounter() : 0; }
+bool I_VitaLoadWorker();
+inline Uint64 I_VitaPerfClock() { return !I_VitaLoadWorker() && I_VitaPerfEnabled() ? SDL_GetPerformanceCounter() : 0; }
 // Scope timings include early returns without per-asset log writes.
 class FVitaPerfScope
 {

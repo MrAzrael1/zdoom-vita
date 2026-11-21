@@ -633,7 +633,7 @@ set( PLAT_SDL_SOURCES
 	posix/sdl/sdlvideo.cpp
 	posix/sdl/st_start.cpp )
 if( VITA )
-	set( PLAT_SDL_SOURCES ${PLAT_SDL_SOURCES} posix/vita_launcher.cpp )
+	set( PLAT_SDL_SOURCES ${PLAT_SDL_SOURCES} posix/vita_launcher.cpp posix/vita_loadpool.cpp posix/vita_bulkread.cpp )
 	add_definitions( -DNO_CRASHCATCHER -DZD_VITA=1 )
 	# Fixed newlib malloc heap, reserved before main. Keep cache budgets separate.
 	set( ZDOOM_VITA_HEAP_MB 256 CACHE STRING "Vita newlib heap size in MiB (128-256)" )

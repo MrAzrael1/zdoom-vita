@@ -54,18 +54,18 @@
 #include "r_sky.h"
 #include "textures/textures.h"
 #ifdef ZD_VITA
-#include "actor.h"
-#include "info.h"
-#include "r_state.h"
 #include "posix/vita_debug.h"
-size_t I_VitaPrecacheBudget(bool pixels);
+#include "posix/vita_loadpool.h"
+#include "posix/vita_bulkread.h"
+#include <memory>
+#include <unordered_set>
+#include <algorithm>
+#include <functional>
+#include <vector>
 #endif
 
 
 FTextureManager TexMan;
-#ifdef ZD_VITA
-CVAR(Bool, vita_precacheeffects, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
-#endif
 
 CUSTOM_CVAR(Bool, vid_nopalsubstitutions, false, CVAR_ARCHIVE)
 {
@@ -1242,15 +1242,75 @@ int FTextureManager::CountLumpTextures (int lumpnum)
 //
 //===========================================================================
 
+
+#ifdef ZD_VITA
+class FVitaTextureDecodeJob : public FVitaLoadJob {
+ FTexture *Tex;
+ FVitaBulkReader &Bulk;
+ unsigned Index;
+ FVitaRawLump Raw;
+ size_t Required;
+public:
+ FVitaTextureDecodeJob(FTexture *tex,FVitaBulkReader &bulk,unsigned index,int lump)
+  :Tex(tex),Bulk(bulk),Index(index) {
+  // Input + inflated lump + pixels/transposition/RGBA and decoder row scratch.
+  Required=size_t(Wads.LumpLength(lump))*2+size_t(tex->GetWidth())*tex->GetHeight()*8+256*1024;
+ }
+ ~FVitaTextureDecodeJob(){delete[] Raw.data;}
+ size_t Read(){Bulk.Fetch(Index,Raw);return Raw.size;}
+ size_t MemoryRequired()const{return Required;}
+ void Decode() {
+  long length;
+  std::unique_ptr<BYTE[]> data(I_VitaUnpackLump(Raw,length));
+  if(data)Tex->VitaDecodeFromMemory(data.get(),length);
+ }
+};
+static void VitaDecodeMapTextures(const std::unordered_set<FTexture *> &needed) {
+ std::vector<std::pair<FTexture *,int> > pending;
+ std::unordered_set<FTexture *> queued;
+ for(auto tex:needed) {
+  FTexture *target=tex->GetRedirect(false);
+  if(!target)continue;
+  int lump=target->VitaPendingDecodeLump();
+  if(target->GetWidth()<=0 || target->GetHeight()<=0 ||
+   size_t(target->GetWidth())*target->GetHeight()>2u*1024u*1024u)continue;
+  // Huge individual inputs keep the stock path rather than queueing them.
+  if(lump>=0 && Wads.LumpLength(lump)>0 && Wads.LumpLength(lump)<=2*1024*1024 &&
+   queued.insert(target).second)pending.push_back(std::make_pair(target,lump));
+ }
+ std::stable_sort(pending.begin(),pending.end(),[](const std::pair<FTexture *,int> &a,const std::pair<FTexture *,int> &b) {
+  const void *ac,*bc;long ap,bp;
+  I_VitaLumpPosition(a.second,ac,ap);I_VitaLumpPosition(b.second,bc,bp);
+  return ac!=bc?std::less<const void *>()(ac,bc):ap<bp;
+ });
+ if(pending.empty())return;
+ std::vector<int> lumps;
+ for(auto &entry:pending)lumps.push_back(entry.second);
+ FVitaBulkReader bulk(lumps);
+ std::vector<std::unique_ptr<FVitaTextureDecodeJob> > work;
+ std::vector<FVitaLoadJob *> jobs;
+ for(unsigned i=0;i<pending.size();++i) {
+  work.emplace_back(new FVitaTextureDecodeJob(pending[i].first,bulk,i,pending[i].second));
+  jobs.push_back(work.back().get());
+ }
+ FVitaLoadPoolStats stats;
+ I_VitaRunLoadJobs(jobs.data(),jobs.size(),stats);
+ I_VitaTrace("[Vita] Map PNG loading: %u jobs %.0f ms; read %.0f decode %.0f ms; bulk=%u fallback=%u main=%u peak-batch=%u KiB\n",
+  stats.jobs,stats.wallMs,stats.readMs,stats.decodeMs,bulk.BulkReads(),bulk.Fallbacks(),stats.mainDecoded,unsigned(stats.peakBatchBytes/1024));
+}
+#endif
+
 void FTextureManager::PrecacheLevel (void)
 {
+	TArray<BYTE> hitStorage;
 	BYTE *hitlist;
 	int cnt = NumTextures();
 
 	if (demoplayback)
 		return;
 
-	hitlist = new BYTE[cnt];
+	hitStorage.Resize(cnt);
+	hitlist = &hitStorage[0];
 	memset (hitlist, 0, cnt);
 
 	screen->GetHitlist(hitlist);
@@ -1261,83 +1321,34 @@ void FTextureManager::PrecacheLevel (void)
 		if (tex.Exists()) hitlist[tex.GetIndex()] |= FTextureManager::HIT_Wall;
 	}
 
+
 #ifdef ZD_VITA
-	// Pick the extra effect sprites before the stock pass below, so the ones
-	// kept from the previous map are not unloaded and decoded all over again.
-	// The pick is the same every map for a given mod set, so the retained
-	// pixels never exceed the budget.
-	BYTE *effects = NULL;
-	size_t effectBytes = 0, effectBudget = 0;
-	unsigned effectKept = 0, effectSkipped = 0;
-	if (vita_precacheeffects)
-	{
-		// Prefetch sprites for non-normal styles, projectiles and noninteractive effects.
-		// Include inherited states: these classes may not yet exist on the map.
-		// Keep spans lazy so the extra pixel cache has a predictable limit.
-		effects = new BYTE[cnt]();
-		for (unsigned n = 0; n < PClass::m_Types.Size(); ++n)
-		{
-			PClass *type = PClass::m_Types[n];
-			if (!type->ActorInfo || !type->IsDescendantOf(RUNTIME_CLASS(AActor))) continue;
-			AActor *defaults = GetDefaultByType(type);
-			if (!defaults) continue;
-			if (defaults->RenderStyle == LegacyRenderStyles[STYLE_Normal] &&
-				!(defaults->flags & MF_MISSILE) && !(defaults->flags5 & MF5_NOINTERACTION)) continue;
-			for (const PClass *owner = type; owner && owner->ActorInfo; owner = owner->ParentClass)
-			{
-				FActorInfo *info = owner->ActorInfo;
-				for (int state = 0; state < info->NumOwnedStates; ++state)
-				{
-					unsigned sprite = info->OwnedStates[state].sprite;
-					if (sprite >= sprites.Size()) continue;
-					for (int frame = 0; frame < sprites[sprite].numframes; ++frame)
-					{
-						const spriteframe_t &sf = SpriteFrames[sprites[sprite].spriteframes + frame];
-						for (int rot = 0; rot < 16; ++rot)
-							if (sf.Texture[rot].isValid()) effects[sf.Texture[rot].GetIndex()] = 1;
-					}
-				}
-			}
-		}
-		effectBudget = I_VitaPrecacheBudget(true);
-		for (int i = 0; i < cnt; ++i)
-		{
-			FTexture *tex = ByIndex(i);
-			if (!effects[i]) continue;
-			if (hitlist[i] || !tex) { effects[i] = 0; continue; }
-			size_t size = size_t(tex->GetWidth()) * tex->GetHeight();
-			if (!size || size > effectBudget - effectBytes) { effects[i] = 0; ++effectSkipped; continue; }
-			effectBytes += size;
+	// Keep backing patches of used redirects, not unused effect classes.
+	std::unordered_set<FTexture *> needed;
+	for (int i=0;i<cnt;++i) if(hitlist[i]) {
+		FTexture *tex=ByIndex(i);
+		while(tex && needed.insert(tex).second) {
+			FTexture *target=tex->GetRedirect(false);
+			if(target==tex)break;
+			tex=target;
 		}
 	}
+	// Evict old-map assets before new decodes and scratch allocations.
+	for(int i=cnt-1;i>=0;--i)
+		if(!hitlist[i] && !needed.count(ByIndex(i))) Renderer->PrecacheTexture(ByIndex(i),0);
+	VitaDecodeMapTextures(needed);
 #endif
 
 	for (int i = cnt - 1; i >= 0; i--)
 	{
 #ifdef ZD_VITA
-		// Kept effects are loaded below; don't unload them here.
-		if (effects != NULL && effects[i]) continue;
+		if(!hitlist[i]) continue; // already evicted, or backing a used redirect
 #endif
 		Renderer->PrecacheTexture(ByIndex(i), hitlist[i]);
 	}
 
-#ifdef ZD_VITA
-	if (effects != NULL)
-	{
-		// Already-cached pixels from the previous map make this a no-op.
-		for (int i = 0; i < cnt; ++i)
-		{
-			if (!effects[i]) continue;
-			ByIndex(i)->GetPixels();
-			++effectKept;
-		}
-		delete[] effects;
-		I_VitaTrace("[Vita] Preload: effect sprites=%u pixels=%u KiB of %u KiB budget-skipped=%u\n",
-			effectKept, unsigned(effectBytes/1024), unsigned(effectBudget/1024), effectSkipped);
-	}
-#endif
 
-	delete[] hitlist;
+
 }
 
 

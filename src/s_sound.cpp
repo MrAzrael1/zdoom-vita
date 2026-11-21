@@ -55,10 +55,13 @@
 #include "posix/vita_debug.h"
 #include "posix/vita_perf.h"
 #include "sound/vita_vorbis.h"
+#include "posix/vita_loadpool.h"
+#include "posix/vita_bulkread.h"
+#include <memory>
+#include <set>
+#include <functional>
 #include <algorithm>
 #include <vector>
-EXTERN_CVAR(Bool, vita_precacheeffects)
-size_t I_VitaPrecacheBudget(bool pixels);
 #endif
 
 // MACROS ------------------------------------------------------------------
@@ -473,28 +476,92 @@ void S_Start ()
 //
 //==========================================================================
 
+
 #ifdef ZD_VITA
-// Estimate retained PCM before decoding. Unsupported/ambiguous formats stay lazy.
-static size_t S_VitaPrecacheBytes(sfxinfo_t &sound)
-{
-	int length = Wads.LumpLength(sound.lumpnum);
-	if (length <= 0 || length > 1024*1024) return size_t(-1);
-	if (sound.bLoadRAW) return size_t(length)*4;
-	std::vector<BYTE> data(length);
-	FWadLump lump = Wads.OpenLumpNum(sound.lumpnum);
-	lump.Read(data.data(), length);
-	size_t bytes;
-	if (length >= 4 && !memcmp(data.data(), "OggS", 4))
-		return VitaVorbisPCMBytes(data.data(), length, bytes) ? bytes : size_t(-1);
-	if (length >= 8 && data[0] == 3 && data[1] == 0)
-		return size_t(length)*4; // Conservative stereo reservation for mono DMX.
-	// PCM WAV expands by at most 2x for 8-bit input. The deliberately larger
-	// reserve covers SDL's other WAV decoders without decoding just to reject.
-	if (length >= 12 && !memcmp(data.data(), "RIFF", 4) && !memcmp(data.data()+8, "WAVE", 4))
-		return size_t(length)*16;
-	return size_t(-1);
+class FVitaSoundDecodeJob : public FVitaLoadJob {
+ unsigned Id,Index;
+ FVitaBulkReader &Bulk;
+ std::unique_ptr<BYTE[]> Data;
+ int Length=0,RawRate,LoopStart;
+ bool Raw;
+ SoundHandle Result={NULL};
+ size_t Required=0;
+public:
+ FVitaSoundDecodeJob(unsigned id,FVitaBulkReader &bulk,unsigned index)
+  :Id(id),Index(index),Bulk(bulk),RawRate(S_sfx[id].RawRate),
+   LoopStart(S_sfx[id].LoopStart),Raw(S_sfx[id].bLoadRAW) {}
+ ~FVitaSoundDecodeJob(){if(Result.isValid())GSnd->UnloadSound(Result);}
+ size_t Read() {
+  FVitaRawLump input;
+  try {
+   Bulk.Fetch(Index,input);
+   long length;
+   Data.reset(I_VitaUnpackLump(input,length));Length=int(length);
+   // Unpack on the game thread to inspect the actual sound header first.
+   // Vorbis expands by an arbitrary ratio; measure its PCM reservation.
+   size_t pcm=0;
+   if(Length>=4 && !memcmp(Data.get(),"OggS",4)) {
+    if(!VitaVorbisPCMBytes(Data.get(),Length,pcm))pcm=size_t(-1);
+   } else pcm=size_t(Length)*16; // conservative WAV/DMX/raw reserve
+   const size_t cap=8u*1024u*1024u;
+   Required=pcm>cap/4?cap+1:size_t(Length)*2+pcm*4+256*1024;
+  } catch(...) {delete[] input.data;throw;}
+  delete[] input.data;return Length;
+ }
+ size_t MemoryRequired()const{return Required;}
+ void Decode() {
+  if(!Data || Length<=0)return;
+  const BYTE *data=Data.get();
+  int dmxLength=0;
+  if(Length>=8){SDWORD value;memcpy(&value,data+4,4);dmxLength=LittleLong(value);}
+  if(Length>=19 && !memcmp(data,"Creative Voice File",19))
+   Result=GSnd->LoadSoundVoc(Data.get(),Length);
+  else if(Raw)
+   Result=GSnd->LoadSoundRaw(Data.get(),Length,RawRate,1,8,LoopStart);
+  else if(Length>=8 && data[0]==3 && data[1]==0 && dmxLength>=0 && dmxLength<=Length-8) {
+   int rate=data[2]|(unsigned(data[3])<<8);
+   Result=GSnd->LoadSoundRaw(Data.get()+8,dmxLength,rate?rate:11025,1,8,LoopStart);
+  } else Result=GSnd->LoadSound(Data.get(),Length);
+  Data.reset();
+ }
+ void Finish() {
+  if(Result.isValid()) {S_sfx[Id].data=Result;Result.data=NULL;}
+  // Failed formats keep stock S_LoadSound fallback/diagnostics; no persistent
+  // size/failure table indexed by a map-dependent S_sfx entry.
+ }
+};
+static void S_VitaDecodeMapSounds() {
+ std::vector<unsigned> ids;
+ std::set<int> resident,queued;
+ for(unsigned i=1;i<S_sfx.Size();++i)
+  if(S_sfx[i].data.isValid() && S_sfx[i].link==sfxinfo_t::NO_LINK)resident.insert(S_sfx[i].lumpnum);
+ for(unsigned i=1;i<S_sfx.Size();++i) {
+  const sfxinfo_t &s=S_sfx[i];
+  if(!s.bUsed || s.data.isValid() || s.link!=sfxinfo_t::NO_LINK ||
+   s.bRandomHeader || s.bPlayerReserve || s.lumpnum<0 || resident.count(s.lumpnum))continue;
+  int length=Wads.LumpLength(s.lumpnum);
+  if(length>0 && length<=1024*1024 && queued.insert(s.lumpnum).second)ids.push_back(i);
+ }
+ std::stable_sort(ids.begin(),ids.end(),[](unsigned a,unsigned b) {
+  const void *ac,*bc;long ap,bp;
+  I_VitaLumpPosition(S_sfx[a].lumpnum,ac,ap);I_VitaLumpPosition(S_sfx[b].lumpnum,bc,bp);
+  return ac!=bc?std::less<const void *>()(ac,bc):ap<bp;
+ });
+ if(ids.empty())return;
+ std::vector<int> lumps;for(auto id:ids)lumps.push_back(S_sfx[id].lumpnum);
+ FVitaBulkReader bulk(lumps);
+ std::vector<std::unique_ptr<FVitaSoundDecodeJob> > work;
+ std::vector<FVitaLoadJob *> jobs;
+ for(unsigned i=0;i<ids.size();++i) {
+  work.emplace_back(new FVitaSoundDecodeJob(ids[i],bulk,i));jobs.push_back(work.back().get());
+ }
+ FVitaLoadPoolStats stats;
+ I_VitaRunLoadJobs(jobs.data(),jobs.size(),stats);
+ I_VitaTrace("[Vita] Map sound loading: %u jobs %.0f ms; read %.0f decode %.0f ms; bulk=%u fallback=%u main=%u peak-batch=%u KiB\n",
+  stats.jobs,stats.wallMs,stats.readMs,stats.decodeMs,bulk.BulkReads(),bulk.Fallbacks(),stats.mainDecoded,unsigned(stats.peakBatchBytes/1024));
 }
 #endif
+
 void S_PrecacheLevel ()
 {
 	unsigned int i;
@@ -526,49 +593,14 @@ void S_PrecacheLevel ()
 		}
 
 #ifdef ZD_VITA
-		// Choose the extra effect sounds to keep before the unload pass below,
-		// so the ones kept from the previous map stay decoded instead of being
-		// freed and decoded again. The choice is the same every map for a given
-		// mod set, so the retained PCM never exceeds the budget.
-		std::vector<unsigned> vitaKeep;
-		size_t vitaBudget = 0;
-		unsigned vitaSkipped = 0, vitaRetained = 0;
-		if (vita_precacheeffects)
-		{
-			vitaBudget = I_VitaPrecacheBudget(false);
-			size_t bytes = 0;
-			std::vector<unsigned> candidates;
-			for (i = 1; i < S_sfx.Size(); ++i)
-			{
-				sfxinfo_t &sound = S_sfx[i];
-				if (!sound.bUsed && sound.link == sfxinfo_t::NO_LINK &&
-					!sound.bRandomHeader && !sound.bPlayerReserve && sound.lumpnum >= 0)
-					candidates.push_back(i);
-			}
-			// Later resource files are user mods/overrides. Prefer their short
-			// effects over unused base-game sounds and long ambient/dialogue clips.
-			std::stable_sort(candidates.begin(), candidates.end(), [](unsigned a, unsigned b)
-			{
-				int afile = Wads.GetLumpFile(S_sfx[a].lumpnum);
-				int bfile = Wads.GetLumpFile(S_sfx[b].lumpnum);
-				if (afile != bfile) return afile > bfile;
-				return Wads.LumpLength(S_sfx[a].lumpnum) < Wads.LumpLength(S_sfx[b].lumpnum);
-			});
-			for (unsigned n = 0; n < candidates.size(); ++n)
-			{
-				sfxinfo_t &sound = S_sfx[candidates[n]];
-				bool cached = sound.data.isValid();
-				// Exact size for sounds kept from the last map; a conservative
-				// estimate (no decoding) for the rest.
-				size_t size = cached ? size_t(GSnd->GetSampleLength(sound.data)) * 4u
-					: S_VitaPrecacheBytes(sound);
-				if (size > vitaBudget - bytes) { ++vitaSkipped; continue; }
-				bytes += size;
-				if (cached) ++vitaRetained;
-				sound.bUsed = true;
-				vitaKeep.push_back(candidates[n]);
-			}
-		}
+		// Resolve stock random/player/alias semantics before evicting targets.
+		for(i=1;i<S_sfx.Size();++i)
+			if(S_sfx[i].bUsed && (S_sfx[i].link!=sfxinfo_t::NO_LINK || S_sfx[i].bRandomHeader))
+				S_CacheSound(&S_sfx[i]);
+		// Free obsolete samples first; normal actor/directive/playing sounds remain.
+		for(i=1;i<S_sfx.Size();++i)
+			if(!S_sfx[i].bUsed && S_sfx[i].link==sfxinfo_t::NO_LINK) S_UnloadSound(&S_sfx[i]);
+		S_VitaDecodeMapSounds();
 #endif
 		for (i = 1; i < S_sfx.Size(); ++i)
 		{
@@ -584,33 +616,6 @@ void S_PrecacheLevel ()
 				S_UnloadSound (&S_sfx[i]);
 			}
 		}
-#ifdef ZD_VITA
-		if (vita_precacheeffects)
-		{
-			// The pass above decoded the kept sounds. Recount with real lengths:
-			// estimates are conservative, but this also guards against
-			// malformed metadata.
-			size_t bytes = 0;
-			unsigned loaded = 0;
-			for (unsigned n = 0; n < vitaKeep.size(); ++n)
-			{
-				sfxinfo_t &sound = S_sfx[vitaKeep[n]];
-				if (!sound.data.isValid()) { sound.bUsed = false; continue; }
-				size_t size = size_t(GSnd->GetSampleLength(sound.data)) * 4u;
-				if (size > vitaBudget - bytes)
-				{
-					S_UnloadSound(&sound);
-					sound.bUsed = false;
-					++vitaSkipped;
-					continue;
-				}
-				bytes += size;
-				++loaded;
-			}
-			I_VitaTrace("[Vita] Preload: sounds=%u (kept from last map %u) PCM=%u KiB of %u KiB budget-skipped=%u\n",
-				loaded, vitaRetained, unsigned(bytes/1024), unsigned(vitaBudget/1024), vitaSkipped);
-		}
-#endif
 
 	}
 }
@@ -640,7 +645,11 @@ void S_CacheSound (sfxinfo_t *sfx)
 				sfx = &S_sfx[sfx->link];
 			}
 			sfx->bUsed = true;
+#ifdef ZD_VITA
+			S_LoadSound(sfx)->bUsed=true; // preserve a newly deduplicated backing sample
+#else
 			S_LoadSound (sfx);
+#endif
 		}
 	}
 }

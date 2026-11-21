@@ -365,7 +365,7 @@ public:
 	SoundHandle LoadSoundRaw(BYTE *data,int length,int rate,int channels,int bits,int loopStart,int loopEnd) {
 		SoundHandle result={NULL};
 		if(!data || length<=0 || rate<=0 || (channels!=1 && channels!=2) || (bits!=8 && bits!=16)) return result;
-		Sample *sample = new Sample;
+		std::unique_ptr<Sample> sample(new Sample);
 		sample->rate=rate; sample->channels=channels;
 		int count=length/(bits/8);
 		sample->pcm.resize(count);
@@ -376,8 +376,8 @@ public:
 		sample->loopStart=loopStart < 0 ? 0 : loopStart;
 		sample->loopEnd=loopEnd <= 0 || loopEnd>sample->Frames() ? sample->Frames() : loopEnd;
 		if(sample->loopStart>=sample->loopEnd) sample->loopStart=0;
-		if(sample->Frames()==0) { delete sample; return result; }
-		result.data=sample;
+		if(sample->Frames()==0) return result;
+		result.data=sample.release();
 		return result;
 	}
 	SoundHandle LoadSound(BYTE *data,int length) {
@@ -387,30 +387,30 @@ public:
 		SoundHandle result={NULL};
 		if(!data || length<=0)return result;
 		if(length>=4 && memcmp(data,"OggS",4)==0) {
-			Sample *sample=new Sample;
+			std::unique_ptr<Sample> sample(new Sample);
 			if(!VitaDecodeVorbis(data,length,sample->pcm,sample->rate,sample->channels)) {
-				delete sample;I_VitaTrace("[Vita] Audio: Ogg effect decode failed (%d bytes)\n",length);
+				I_VitaTrace("[Vita] Audio: Ogg effect decode failed (%d bytes)\n",length);
 				return result;
 			}
 			sample->loopStart=0;sample->loopEnd=sample->Frames();
-			result.data=sample;return result;
+			result.data=sample.release();return result;
 		}
 		SDL_AudioSpec spec;
 		Uint8 *pcm=NULL; Uint32 bytes=0;
 		if(!SDL_LoadWAV_RW(SDL_RWFromConstMem(data,length),1,&spec,&pcm,&bytes)) return result;
+		std::unique_ptr<Uint8,decltype(&SDL_FreeWAV)> wave(pcm,SDL_FreeWAV);
 		if(spec.channels==1 || spec.channels==2) {
 			SDL_AudioCVT cvt;
 			if(SDL_BuildAudioCVT(&cvt,spec.format,spec.channels,spec.freq,AUDIO_S16SYS,spec.channels,spec.freq)>=0) {
 				cvt.len=bytes; cvt.buf=(Uint8*)SDL_malloc(bytes*cvt.len_mult);
 				if(cvt.buf) {
+					std::unique_ptr<Uint8,decltype(&SDL_free)> converted(cvt.buf,SDL_free);
 					memcpy(cvt.buf,pcm,bytes);
 					if(!cvt.needed) cvt.len_cvt=cvt.len;
 					if(!cvt.needed || SDL_ConvertAudio(&cvt)==0) result=LoadSoundRaw(cvt.buf,cvt.len_cvt,spec.freq,spec.channels,16,-1,-1);
-					SDL_free(cvt.buf);
 				}
 			}
 		}
-		SDL_FreeWAV(pcm);
 		return result;
 	}
 	void UnloadSound(SoundHandle sound) {
